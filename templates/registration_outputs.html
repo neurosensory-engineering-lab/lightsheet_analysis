@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Registration outputs</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  </head>
+  <body>
+    <main>
+      <header class="hero">
+        <p class="eyebrow">Brainreg results</p>
+        <h1>Registration output folder</h1>
+        <p>These are the files produced by anatomical registration. Vessel-region summaries are generated separately in the analysis app.</p>
+      </header>
+
+      <section class="card">
+        <h2>Folder location</h2>
+        <p><code>{{ output_dir }}</code></p>
+        <p class="note">In the Codespace Explorer, expand <code>jobs/{{ job_id }}/brainreg</code>.</p>
+      </section>
+
+      <section class="card">
+        <h2>Files</h2>
+        {% if files %}
+        <table>
+          <thead>
+            <tr><th>File</th><th>What it contains</th><th>Size</th><th></th></tr>
+          </thead>
+          <tbody>
+            {% for file in files %}
+            <tr>
+              <td><code>{{ file.name }}</code></td>
+              <td>{{ file.description }}</td>
+              <td>{{ file.size_mb }} MB</td>
+              <td><a href="{{ url_for('download_registration_output', job_id=job_id, filename=file.name) }}">Download</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p>No registration files were found in this folder.</p>
+        {% endif %}
+      </section>
+
+      {% if directories %}
+      <section class="card">
+        <h2>Subfolders</h2>
+        <ul>
+          {% for directory in directories %}
+          <li><code>{{ directory.name }}/</code> — {{ directory.description }}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+
+      <p><a href="{{ url_for('index') }}">Return to the analysis app</a></p>
+    </main>
+  </body>
+</html>

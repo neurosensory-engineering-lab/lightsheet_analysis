@@ -1,3 +1,8 @@
 .venv/
 __pycache__/
 *.py[cod]
+jobs/
+data/mock_*
+/brain2_smaller_3D_reference_volume.jpx
+/full_brain_segmented_1_sensitivity_80_thresh_40um.xml
+/tests/downsampled.tiff

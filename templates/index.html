@@ -3,43 +3,264 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Neurolucida Vessel Mesh Exporter</title>
-    <style>
-      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17212b; background: #f3f6f8; }
-      body { margin: 0; padding: 3rem 1rem; }
-      main { max-width: 700px; margin: auto; padding: 2rem; background: white; border: 1px solid #dce3e8; border-radius: 12px; }
-      h1 { margin-top: 0; font-size: 1.65rem; }
-      p { line-height: 1.55; }
-      form { display: grid; gap: 1rem; margin-top: 1.5rem; }
-      label { font-weight: 600; }
-      input, select, button { font: inherit; }
-      input[type=file], select { display: block; width: 100%; margin-top: .45rem; padding: .65rem; border: 1px solid #aebbc4; border-radius: 6px; background: white; }
-      button { justify-self: start; padding: .7rem 1rem; color: white; background: #126b57; border: 0; border-radius: 6px; cursor: pointer; }
-      button:hover { background: #0e5747; }
-      .error { padding: .8rem 1rem; color: #7a1d1d; background: #fff0ef; border-left: 4px solid #c33; }
-      .note { color: #4a5b66; font-size: .94rem; }
-    </style>
+    <title>Whole-brain vessel analysis</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='7') }}">
+    <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+    <script src="{{ url_for('static', filename='app.js', v='24') }}" defer></script>
   </head>
   <body>
     <main>
-      <h1>Neurolucida Vessel Mesh Exporter</h1>
-      <p>Upload a Neurolucida XML tracing to create a tube mesh from vessel centerlines and diameters. Vessel colors are preserved as OBJ materials.</p>
+      <header class="hero">
+        <p class="eyebrow">Lightsheet analysis</p>
+        <h1>Whole-brain vessel registration &amp; quantification</h1>
+        <p>Register autofluorescence anatomy to Allen CCFv3, verify Neurolucida coordinates, and quantify vascular morphology by region.</p>
+      </header>
+      <nav id="wizard-stepper" class="step-nav" aria-label="Analysis steps">
+        <button type="button" data-step-target="0" aria-current="step"><span>1</span> Tracing</button>
+        <button type="button" data-step-target="1"><span>2</span> Registration</button>
+        <button type="button" data-step-target="2"><span>3</span> Alignment check</button>
+        <button type="button" data-step-target="3"><span>4</span> 3D atlas</button>
+        <button type="button" data-step-target="4"><span>5</span> Measurements</button>
+      </nav>
+      <div class="wizard-progress" role="progressbar" aria-label="Workflow progress" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1">
+        <span id="wizard-progress-bar"></span>
+      </div>
+      <p id="wizard-step-label" class="wizard-step-label">Step 1 of 5 · Load your tracing</p>
+
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-      <form method="post" action="{{ url_for('convert') }}" enctype="multipart/form-data">
-        <label for="xml_file">Neurolucida XML file
-          <input id="xml_file" name="xml_file" type="file" accept=".xml,application/xml,text/xml" required>
-        </label>
-        <label for="radial_segments">Tube smoothness
-          <select id="radial_segments" name="radial_segments">
-            <option value="6">6 segments (smaller file)</option>
-            <option value="8" selected>8 segments (recommended)</option>
-            <option value="12">12 segments (smoother)</option>
-            <option value="16">16 segments (smoothest)</option>
-          </select>
-        </label>
-        <button type="submit">Convert and download</button>
-      </form>
-      <p class="note">The download is a ZIP containing the .obj mesh and its required .mtl color-material file. Keep both together when importing. Coordinates and diameters are used as recorded in the XML.</p>
+      <section id="job-section" class="card wizard-panel" data-wizard-step="0">
+        <h2 tabindex="-1">1. Load a Neurolucida 360 tracing</h2>
+        <p class="note">XML version 4.0 is parsed in physical microns. Nodes and edges are cached as Parquet for later queries.</p>
+        <form id="job-form" class="form-grid">
+          <label class="wide">Neurolucida XML
+            <input name="tracing_file" type="file" accept=".xml,application/xml,text/xml" required>
+            <span id="tracing-file-selected" class="note">No tracing file selected.</span>
+          </label>
+          <button type="submit">Create analysis job</button>
+        </form>
+        <div id="job-info" class="status hidden"></div>
+        <div id="job-status" class="status hidden" role="status" aria-live="polite"></div>
+        <div class="wizard-actions">
+          <span class="note">Next: set up the matching anatomical registration.</span>
+          <button type="button" data-wizard-next>Continue to registration →</button>
+        </div>
+      </section>
+
+      <section id="registration-section" class="card wizard-panel hidden" data-wizard-step="1">
+        <h2 tabindex="-1">2. Register the anatomical reference</h2>
+        <p class="note">Choose the anatomical image from the same brain and scan as your tracing. The filename listed in your XML is shown above after upload; matching it is the easiest way to avoid using the wrong image.</p>
+        <form id="registration-form" class="form-grid">
+          <label class="wide">Choose the anatomical image from your computer
+            <input name="reference_file" type="file" accept=".jpx,.tif,.tiff" {% if not default_reference_path %}required{% endif %}>
+            <span id="reference-file-selected" class="note">No image file selected.</span>
+          </label>
+          <p class="note wide">{% if default_reference_path %}A suggested image from this project is already selected and will be used unless you choose another file.{% else %}Choose the same brain image that was used when the tracing was made.{% endif %} Files up to 25 MiB can be uploaded. For larger files, enter the exact server workspace path below.</p>
+          <details class="wide">
+            <summary>Use an image already in this Codespace (recommended for large files)</summary>
+            <label>Image path
+              <input name="reference_path" type="text" value="{{ default_reference_path }}" placeholder="/workspaces/your-project/reference.jpx">
+            </label>
+            <span id="reference-path-selected" class="note wide">
+              {% if default_reference_path %}Workspace image: {{ default_reference_path }}{% else %}No workspace image path entered.{% endif %}
+            </span>
+            <p class="note">Paste the full path to a .jpx, .tif, or .tiff file in the Codespace. If you do not know the path, choose the file above instead.</p>
+          </details>
+          <p id="jpx-metadata-status" class="note wide" aria-live="polite">Calibration starts at 5 µm per voxel and is replaced automatically if the JPX contains calibration information. You can review or change it in Advanced settings.</p>
+          <details class="wide">
+            <summary>Advanced settings — normally leave these as they are</summary>
+            <p class="note">Calibration affects physical measurements. JPX calibration is filled in automatically when available; TIFF files or JPX files without calibration start with a 5 µm estimate. Use acquisition records if your lab has a different value.</p>
+            <div class="form-grid">
+              <label>Depth spacing (µm)<input name="voxel_z" type="number" value="5" step="any" required></label>
+              <label>Image height spacing (µm)<input name="voxel_y" type="number" value="5" step="any" required></label>
+              <label>Image width spacing (µm)<input name="voxel_x" type="number" value="5" step="any" required></label>
+              <label>Raw image slice plane
+                <select name="slice_plane" required>
+                  <option value="transverse" selected>Transverse — stack runs superior/inferior</option>
+                  <option value="coronal">Coronal — stack runs anterior/posterior</option>
+                  <option value="sagittal">Sagittal — stack runs left/right</option>
+                </select>
+              </label>
+              <label>Brainreg axis directions (index 0)
+                <input name="orientation" type="text" value="asl" pattern="[ap][si][lr]" maxlength="3" required>
+              </label>
+              <label>Atlas
+                <select name="atlas" required>
+                  <option value="allen_mouse_25um">Allen CCFv3 25 µm</option>
+                  <option value="perens_lsfm_mouse_20um">Perens Gubra LSFM 20 µm</option>
+                  <option value="perens_multimodal_lsfm_25um">Perens multimodal LSFM 25 µm</option>
+                  <option value="princeton_mouse_20um">Princeton LSFM 20 µm</option>
+                </select>
+              </label>
+              <label class="wide">Use an existing registration folder in this Codespace
+                <input name="registration_dir" type="text" placeholder="Leave empty to register the image now">
+              </label>
+              <p class="note wide">Brainreg expects anterior/posterior, superior/inferior, and left/right axes in that order. The app reorders the raw Z/Y/X volume according to the selected slice plane, then maps the registered atlas back to raw Z/Y/X for QC. The orientation code specifies which anatomical side is at index 0 on each Brainreg axis; the default "asl" is an assumption, so verify all axes in Gate 2. Only reuse a folder with this app's matching axis-mapping manifest.</p>
+              <button id="read-jpx-metadata" type="button">Read JPX calibration again</button>
+            </div>
+          </details>
+          <button type="submit">Register this image</button>
+        </form>
+        <div id="registration-status" class="status hidden" aria-live="polite"></div>
+        <div id="reference-warning" class="status hidden error" role="alert"></div>
+        <div id="registration-outputs" class="status hidden"></div>
+        <pre id="registration-log" class="log hidden"></pre>
+        <div class="wizard-actions">
+          <button type="button" data-wizard-previous>← Back</button>
+          <span class="note">A streamed, atlas-resolution registration copy is used to limit memory; the raw reference is retained for QC and coordinate mapping.</span>
+          <button type="button" data-wizard-next>Continue to alignment check →</button>
+        </div>
+      </section>
+
+      <section id="qc-section" class="card wizard-panel hidden" data-wizard-step="2">
+        <h2 tabindex="-1">3. Check that the tracing matches the image</h2>
+        <p class="note">This step is split into two independent gates. Brainreg is blocked until Gate 1 passes.</p>
+        <div class="form-grid">
+          <section class="card">
+            <h3>Gate 1: XML vessels on raw JPX</h3>
+            <p class="note">Red vessel points are overlaid only on the raw downsampled JPX. If tracing used an upsampled version, its source-to-reference transform must be represented; atlas labels are not used.</p>
+            <button id="run-xml-jpx-qc" type="button">Generate XML-on-JPX QC</button>
+            <div id="xml-jpx-qc-status" class="status hidden" role="status" aria-live="polite"></div>
+            <p id="xml-jpx-qc-metrics" class="note"></p>
+            <img id="xml-jpx-qc-image" class="qc-export hidden" alt="XML vessels over raw JPX">
+          </section>
+          <section class="card">
+            <h3>Gate 2: Atlas on raw JPX</h3>
+            <p class="note">Available only after raw XML/JPX alignment passes and Brainreg has completed.</p>
+            <button id="run-atlas-jpx-qc" type="button">Generate atlas-on-JPX QC</button>
+            <label class="check"><input id="atlas-qc-confirm" type="checkbox"> I visually confirmed the outer contour and major anatomy</label>
+            <div id="atlas-jpx-qc-status" class="status hidden" role="status" aria-live="polite"></div>
+            <img id="atlas-jpx-qc-image" class="qc-export hidden" alt="Registered atlas boundaries over raw JPX">
+          </section>
+        </div>
+        <ul class="note">
+          <li><strong>Green dots</strong> are points from your vessel tracing.</li>
+          <li><strong>Red lines</strong> mark boundaries between atlas regions.</li>
+          <li>The red lines are now taken from atlas labels remapped to this sample's orientation.</li>
+          <li>Check that the dots sit over the brain image and are not all missing or far outside it.</li>
+          <li>Each picture starts at a slice near the middle of the tracing so the dots are easier to see.</li>
+        </ul>
+          <div id="qc-reference-warning" class="status hidden error" role="alert"></div>
+        <p class="note">If few or no dots appear, first go back and check that the selected anatomical image is the same brain and scan named in your tracing. Do not change advanced settings just to make the dots appear.</p>
+        <button id="refresh-qc" type="button">Show alignment pictures again</button>
+        <div id="qc-status" class="status hidden" role="status" aria-live="polite"></div>
+        <p id="qc-count" class="note"></p>
+        <div id="qc-plots" class="plot-grid hidden">
+          <div id="qc-xy" class="plot"></div>
+          <div id="qc-xz" class="plot"></div>
+          <div id="qc-yz" class="plot"></div>
+        </div>
+        <form id="qc-form" class="form-grid">
+          <details class="wide">
+            <summary>Advanced alignment settings — only change these if you know the tracing and image use different directions or coordinate origins</summary>
+            <p class="note">The app uses the calibration and origin stored with your image/tracing by default. Ask the person who prepared the data before changing these values.</p>
+            <div class="form-grid">
+              <label>Tracing source axis for sample X
+                <select name="axis_x"><option value="x" selected>X</option><option value="y">Y</option><option value="z">Z</option></select>
+              </label>
+              <label>Tracing source axis for sample Y
+                <select name="axis_y"><option value="x">X</option><option value="y" selected>Y</option><option value="z">Z</option></select>
+              </label>
+              <label>Tracing source axis for sample Z
+                <select name="axis_z"><option value="x">X</option><option value="y">Y</option><option value="z" selected>Z</option></select>
+              </label>
+              <label>Image width calibration (µm)<input name="dx" type="number" step="any"></label>
+              <label>Image height calibration (µm)<input name="dy" type="number" step="any"></label>
+              <label>Depth calibration (µm)<input name="dz" type="number" step="any"></label>
+              <label>Tracing origin X (µm)<input name="origin_x" type="number" step="any"></label>
+              <label>Tracing origin Y (µm)<input name="origin_y" type="number" step="any"></label>
+              <label>Tracing origin Z (µm)<input name="origin_z" type="number" step="any"></label>
+              <label class="check"><input name="flip_x" type="checkbox"> Reverse left/right direction</label>
+              <label class="check"><input name="flip_y" type="checkbox"> Reverse front/back direction</label>
+              <label class="check"><input name="flip_z" type="checkbox"> Reverse top/bottom direction</label>
+              <label>XY view: depth slice<input name="slice_z" type="number" min="0" step="1"></label>
+              <label>XZ view: height slice<input name="slice_y" type="number" min="0" step="1"></label>
+              <label>YZ view: width slice<input name="slice_x" type="number" min="0" step="1"></label>
+              <button type="submit">Apply settings and redraw</button>
+            </div>
+          </details>
+        </form>
+        <div class="wizard-actions">
+          <button type="button" data-wizard-previous>← Back</button>
+          <span class="note">This is a visual check. If it looks reasonable, continue; if unsure, ask your lab supervisor to confirm the matching image.</span>
+          <button type="button" data-wizard-next>Continue to 3D atlas →</button>
+        </div>
+      </section>
+
+      <section id="scene-section" class="card wizard-panel hidden" data-wizard-step="3">
+        <h2 tabindex="-1">4. Interactive 3D atlas and vasculature</h2>
+        <p class="note">The translucent mesh is the outer surface of the registered Allen label volume, not the raw anatomy image. Red lines are traced vessel centerlines only where they overlap that volume. Drag to rotate and scroll to zoom; click the surface or choose a region from the table.</p>
+        <p class="note">The XML schema does not identify capillaries separately. Unless your tracing contains capillaries only, the measurements below describe all traced vessels.</p>
+        <button id="load-brain-view" type="button">Load 3D brain and vessels</button>
+        <p id="scene-status" class="status hidden" role="status" aria-live="polite"></p>
+        <div id="brain-3d" class="plot brain-plot hidden"></div>
+        <div id="region-selector" class="hidden">
+          <label class="wide">Find an Allen atlas region
+            <input id="region-search" type="search" placeholder="Search acronym or region name">
+          </label>
+          <p id="region-table-status" class="note"></p>
+          <div class="region-table-wrap">
+            <table id="region-table">
+              <thead><tr><th>Acronym</th><th>Region</th><th>Direct voxels</th><th></th></tr></thead>
+              <tbody id="region-table-body"></tbody>
+            </table>
+          </div>
+          <p id="scene-selection" class="note"></p>
+        </div>
+        <div class="wizard-actions">
+          <button type="button" data-wizard-previous>← Back</button>
+          <span class="note">Choose a region here or enter region acronyms in the next step.</span>
+          <button type="button" data-wizard-next>Continue to measurements →</button>
+        </div>
+      </section>
+
+      <section id="quantification-section" class="card wizard-panel hidden" data-wizard-step="4">
+        <h2 tabindex="-1">5. Region quantification</h2>
+        <p class="note">The selected region is prefilled below. Enter atlas acronyms separated by commas; use `+` to combine regions into one group.</p>
+        <p class="note">Vessel volume is estimated from the traced centerline and diameters using cylindrical frusta. Disconnected vessel components are counted from shared Neurolucida junction nodes.</p>
+        <form id="quantify-form" class="form-grid">
+          <label class="wide">Regions
+            <input name="regions" type="text" value="HPF" placeholder="HPF, PL + ILA + ACA + ORB" required>
+          </label>
+          <button type="submit">Quantify selected regions</button>
+        </form>
+        <div id="quantify-status" class="status hidden" role="status" aria-live="polite"></div>
+        <div id="results"></div>
+        <div id="metric-plots" class="plot-grid hidden">
+          <div id="density-plot" class="plot"></div>
+          <div id="diameter-plot" class="plot"></div>
+          <div id="tortuosity-plot" class="plot"></div>
+          <div id="volume-plot" class="plot"></div>
+        </div>
+        <div id="downloads" class="downloads hidden">
+          <a data-download="summary.csv">Region summary CSV</a>
+          <a data-download="summary.json">Region summary JSON</a>
+          <a data-download="segments.csv">Segment table CSV</a>
+          <a data-download="segments.json">Segment table JSON</a>
+        </div>
+        <div class="wizard-actions">
+          <button type="button" data-wizard-previous>← Back</button>
+          <span class="note">Run the selected region analysis and download results above.</span>
+        </div>
+        <details class="card">
+          <summary>Neurolucida Vessel Mesh Exporter — XML to colored OBJ</summary>
+          <p class="note">The original vessel mesh exporter remains available.</p>
+          <form method="post" action="{{ url_for('convert') }}" enctype="multipart/form-data" class="form-grid">
+            <label class="wide">Neurolucida XML
+              <input name="xml_file" type="file" accept=".xml,application/xml,text/xml" required>
+            </label>
+            <label>Tube smoothness
+              <select name="radial_segments">
+                <option value="6">6 segments</option>
+                <option value="8" selected>8 segments</option>
+                <option value="12">12 segments</option>
+                <option value="16">16 segments</option>
+              </select>
+            </label>
+            <button type="submit">Convert and download</button>
+          </form>
+        </details>
+      </section>
+      <footer>Job files remain on this server under the configured job directory.</footer>
     </main>
   </body>
 </html>
